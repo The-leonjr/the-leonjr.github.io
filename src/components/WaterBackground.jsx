@@ -5,6 +5,7 @@ import { ShaderGradientCanvas, ShaderGradient } from '@shadergradient/react';
 import { useInView } from '../hooks.js';
 import { params } from '../tune.js';
 import { sphereStir, waterPokes } from '../stir.js';
+import { cursorFlow, orbitWater, waterDefaults } from '../orbit/path.mjs';
 
 // How it works, in three layers:
 // 1. ShaderGradient draws the slow, flowing water shapes. Its three colours are set to pure red,
@@ -49,8 +50,9 @@ const velFrag = /* glsl */ `
   uniform float uWisps;
   uniform float uTime;
   uniform vec4 uVort[8];
-  uniform vec4 uSphere; // centre x, y, radius (all in 0..1 of the hero), unused
+  uniform vec4 uSphere; // centre, radius in canvas heights, slope of the project ring
   uniform vec2 uSphereVel;
+  uniform vec3 uThreads; // signed pickup, distance travelled, enabled
   ${noiseGLSL}
 
   void main() {
@@ -87,7 +89,34 @@ const velFrag = /* glsl */ `
       v += spinV;
     }
     float wet = max(prev.z * 0.993, g * clamp(length(uVel) * 60.0, 0.0, 1.0));
-    gl_FragColor = vec4(clamp(v, -0.05, 0.05), wet, 1.0);
+
+    // Carry a little pigment from the two sides in the unused fourth channel.
+    // It follows the same horizontal flow as the wash and exerts no force.
+    float thread = 0.0;
+    if (uThreads.z > 0.0) {
+      thread = texture2D(uPrev, vUv - here.xy * 1.65).w * 0.944;
+      vec2 local = sq / uSphere.z;
+      float x = abs(local.x);
+      if (abs(uThreads.x) > 0.001 && x > 0.55 && x < 2.1 && abs(local.y) < 1.5) {
+        float travel = local.x * sign(uThreads.x);
+        float outgoing = step(0.0, travel);
+        float along = travel - uThreads.y * 0.19;
+        float bend = noise(vec2(along * 1.85, 7.1 + uTime * 0.27)) - 0.5;
+        float tooth = noise(vec2(along * 9.0, local.y * 16.0)) - 0.5;
+        float taper = smoothstep(0.55, 0.91, x) *
+          (1.0 - smoothstep(1.06, 1.74 + 0.29 * outgoing, x + bend * 0.27 + tooth * 0.11));
+        float y = local.y - (0.59 + uSphere.w * local.x + 0.34 * bend + 0.028 * tooth);
+        float width = 0.018 + 0.046 * taper;
+        float core = exp(-y*y / (width*width));
+        float split = (y - 0.165 + 0.20 * bend) / (width * 0.46);
+        float wisp = (y + 0.115 + 0.15 * bend) / (width * 0.31);
+        float ink = (core + 0.76 * exp(-split*split) + 0.54 * exp(-wisp*wisp))
+                  * taper * (0.84 + 0.30 * tooth) * (0.63 + 0.37 * outgoing);
+        float pickup = uThreads.x * ink;
+        if (abs(pickup) > abs(thread)) thread = pickup;
+      }
+    }
+    gl_FragColor = vec4(clamp(v, -0.05, 0.05), wet, thread);
   }
 `;
 
@@ -141,14 +170,24 @@ const compFrag = /* glsl */ `
   uniform float uFadeStart; // where the fade begins, in 0..1 of this canvas from the bottom
   uniform float uRagged;
   uniform float uGranules;
+  uniform vec3 uLeftInk, uRightInk;
+  uniform vec3 uOldL,uOldR,uNewL,uNewR;
+  uniform vec4 uRead;
+  uniform vec2 uSource;
   ${noiseGLSL}
   void main() {
     vec4 d = texture2D(uDye, vUv);
-    float wet = texture2D(uVel, vUv).z;
+    vec2 marks = texture2D(uVel, vUv).zw;
+    float wet = marks.x;
 
     // The trail reads as a heavier stroke of the same colour.
     float amount = clamp(d.a + wet * uTrailDark, 0.0, 1.0);
     vec3 col = mix(uPaper, d.rgb, amount * 0.94);
+    // Positive travel pulls mint rightwards, negative pulls rose leftwards.
+    vec3 carriedInk = mix(uRightInk, uLeftInk, step(0.0, marks.y));
+    float density = abs(marks.y);
+    vec3 filament = mix(uPaper, carriedInk, 0.28 + 0.72 * smoothstep(0.02, 0.41, density));
+    col = mix(col, filament, min(0.93, density * 1.26));
 
     // Wet edges: pigment collects where the wash changes.
     vec2 px = 4.0 / uRes;
@@ -161,7 +200,7 @@ const compFrag = /* glsl */ `
     // pigment settle into the paper's tooth there.
     float drying = clamp(wet * (1.0 - wet) * 4.0, 0.0, 1.0);
     float speck = smoothstep(0.62, 0.8, noise(gl_FragCoord.xy * 0.45) * 0.6 + noise(gl_FragCoord.xy * 0.13 + 5.0) * 0.4);
-    col = mix(col, d.rgb * 0.62, speck * drying * uGranules * 0.85);
+    col = mix(col, d.rgb * 0.68, speck * drying * uGranules * 0.48);
 
     // Granulation inside the pigment, plus a little paper tooth everywhere.
     float gran = noise(gl_FragCoord.xy * 0.3) * noise(gl_FragCoord.xy * 0.07 + 3.0);
@@ -175,6 +214,28 @@ const compFrag = /* glsl */ `
     float fade = smoothstep(0.0, max(uFadeStart, 0.001), vUv.y + rag);
     fade = fade * fade * (3.0 - 2.0 * fade);
     col = mix(uPaper, col, fade);
+    if(uRead.x>0.0){
+      // A pigment change travels through the same moving colour field as the home page.
+      float cloud=noise(vUv*3.1+vec2(.017*uTime,.03*uTime))*.48+noise(vUv*7.6)*.22
+        +d.r*.18-d.g*.21+d.a*.2;
+      float border=cloud-.42;
+      float region=smoothstep(.08,.90,vUv.x+border*.43);
+      vec3 before=mix(uOldL,uOldR,region);
+      vec3 after=mix(uNewL,uNewR,region);
+      float lane=uRead.z>0.0?1.-vUv.x:vUv.x;
+      float edge=mix(lane,length((vUv-vec2(uRead.z>0.0?.78:.22,.69))*vec2(.86,1.)),uRead.w);
+      float change=clamp(uRead.y*1.58-.28+border*.46, -1.,2.);
+      float crossfade=smoothstep(edge-.21,edge+.21,change);
+      if(uRead.y>=.999)crossfade=1.;
+      if(uRead.y<=.001)crossfade=0.;
+      vec3 tint=mix(before,after,crossfade);
+      float ink=clamp(.96+border*.67+(d.a-.7)*.31,.56,1.);
+      vec3 page=mix(uPaper,tint,ink*smoothstep(.01,.94,vUv.y));
+      page+=.027*(d.rgb-.6);
+      float dist=length((vUv-uSource)*vec2(.94,.85));
+      float wash=smoothstep(dist-.24,dist+.24,1.74*uRead.x-.27+border*.46);
+      col=mix(col,page,wash);
+    }
     gl_FragColor = vec4(col, 1.0);
   }
 `;
@@ -208,21 +269,26 @@ function applySettings(res) {
   setHex(d.uR1.value, params.rightMain);
   setHex(d.uR2.value, params.rightLight);
   setHex(d.uR3.value, params.rightDeep);
+  c.uLeftInk.value.copy(d.uL1.value).lerp(d.uL3.value, 0.38);
+  c.uRightInk.value.copy(d.uR1.value).lerp(d.uR3.value, 0.32);
   c.uTrailDark.value = params.trailDark;
   c.uEdges.value = params.wetEdges;
   c.uRagged.value = params.fadeRagged;
   c.uGranules.value = params.granules;
 }
 
-function WaterPass({ reduced, pointer, wrap }) {
+function WaterPass({ reduced, pointer, wrap, orbMotion }) {
   const { gl, scene, camera, size } = useThree();
-  const stir = useRef({ x: 0.3, y: 0.5, px: 0.3, py: 0.5, t: 0 });
+  const stir = useRef({ x: 0.3, y: 0.5, t: 0 });
   const first = useRef(true);
   const detail = useRef(0);
   const vortices = useRef([]); // each: { x, y, s, r, age }
   const lastSpawn = useRef(0);
   const seenSplash = useRef(waterPokes.splashes);
   const owed = useRef(0); // water time not simulated yet, in seconds
+  const waterTime = useRef(0);
+  const lastPalette = useRef(null);
+  const orbit = useRef({});
 
   const res = useMemo(() => {
     const quad = new THREE.PlaneGeometry(2, 2);
@@ -241,6 +307,7 @@ function WaterPass({ reduced, pointer, wrap }) {
       uVort: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) },
       uSphere: { value: new THREE.Vector4(0.5, 0.5, 0.2, 0) },
       uSphereVel: { value: new THREE.Vector2() },
+      uThreads: { value: new THREE.Vector3() },
     });
     const dyeMat = mat(dyeFrag, {
       uDye: { value: null },
@@ -269,6 +336,11 @@ function WaterPass({ reduced, pointer, wrap }) {
       uFadeStart: { value: 0.2 },
       uRagged: { value: 0.03 },
       uGranules: { value: 0 },
+      uLeftInk: { value: new THREE.Vector3() },
+      uRightInk: { value: new THREE.Vector3() },
+      uRead:{value:new THREE.Vector4()},uSource:{value:new THREE.Vector2()},
+      uOldL:{value:new THREE.Vector3()},uOldR:{value:new THREE.Vector3()},
+      uNewL:{value:new THREE.Vector3()},uNewR:{value:new THREE.Vector3()},
     });
     const sceneFor = (m) => {
       const s = new THREE.Scene();
@@ -277,6 +349,7 @@ function WaterPass({ reduced, pointer, wrap }) {
     };
     return {
       cam,
+      quad,
       velMat,
       dyeMat,
       compMat,
@@ -309,6 +382,7 @@ function WaterPass({ reduced, pointer, wrap }) {
     () => () => {
       [...res.vel, ...res.dye, res.grad].forEach((t) => t.dispose());
       [res.velMat, res.dyeMat, res.compMat].forEach((m) => m.dispose());
+      res.quad.dispose();
     },
     [res],
   );
@@ -321,23 +395,8 @@ function WaterPass({ reduced, pointer, wrap }) {
     const p = pointer.current;
     s.t += STEP;
 
-    // Where the "hand in the water" is. It trails behind the real cursor.
-    let tx = p.x;
-    let ty = p.y;
-    let gain = 1;
-    if (!p.active) {
-      // Nobody is pointing: a slow invisible stir keeps each side gently moving, on its own side.
-      const side = p.x > 0.5 ? 0.78 : 0.22;
-      tx = side + Math.cos(s.t * 0.15) * 0.12;
-      ty = 0.55 + Math.sin(s.t * 0.23) * 0.25;
-      gain = 0.35;
-    }
-    s.px = s.x;
-    s.py = s.y;
-    s.x += (tx - s.x) * params.cursorLag;
-    s.y += (ty - s.y) * params.cursorLag;
-    const vx = reduced ? 0 : (s.x - s.px) * gain;
-    const vy = reduced ? 0 : (s.y - s.py) * gain;
+    const quiet = reduced || !!orbMotion.press || sphereStir.paint?.focus>0.02;
+    const {vx,vy} = cursorFlow(s,p,params.cursorLag,quiet);
 
     // Drop a pair of wake curls behind the cursor while it moves (Swirls slider).
     const speed = Math.hypot(vx, vy);
@@ -408,13 +467,21 @@ function WaterPass({ reduced, pointer, wrap }) {
     res.dye.reverse();
   };
 
-  useFrame((state, delta) => {
+  useFrame((_, delta) => {
+    // The paper grain, colour boundary and case-study background use this
+    // same clock. Turning off the animated gradient alone leaves them moving.
+    if (!reduced) waterTime.current += Math.min(delta, 0.25);
     if (params.detail !== detail.current) resize();
     applySettings(res);
 
-    // 1. ShaderGradient's flowing shapes into a texture.
-    gl.setRenderTarget(res.grad);
-    gl.render(scene, camera);
+    // Freeze the actual dye and velocity textures too, so existing trails
+    // don't keep drying. Resizing or selecting a new palette needs one redraw.
+    const redraw = !reduced || first.current || lastPalette.current !== params.leftMain;
+    if (redraw) {
+      gl.setRenderTarget(res.grad);
+      gl.render(scene, camera);
+      lastPalette.current = params.leftMain;
+    }
 
     // The canvas runs past the hero by the tail, so work out where the fade starts on it.
     const hero = wrap.current?.parentElement;
@@ -428,33 +495,51 @@ function WaterPass({ reduced, pointer, wrap }) {
       res.compMat.uniforms.uFadeStart.value = (tail + params.fadeStart * heroH) / total;
     }
 
-    // Read the card sphere's spin (src/stir.js) and turn it into a current around it.
-    // The sphere reports how far it moved this screen frame; rescale that to one water step.
+    const paint=sphereStir.paint, cu=res.compMat.uniforms;
+    if (paint && paint.focus>0) {
+      const [a,b]=paint.from,[c,d]=paint.to;
+      setHex(cu.uOldL.value,a);setHex(cu.uOldR.value,b);
+      setHex(cu.uNewL.value,c);setHex(cu.uNewR.value,d);
+      cu.uRead.value.set(paint.focus,paint.t,paint.dir,paint.mode);
+      cu.uSource.value.set(paint.x,1-paint.y);
+    } else cu.uRead.value.set(0,0,1,0);
+
+    // Keep the push parallel to the turn. The extra coast belongs to the orb,
+    // leaving the cursor and the general water damping unchanged.
     const box = wrap.current?.getBoundingClientRect();
-    const sv = res.velMat.uniforms.uSphereVel.value;
-    if (box && sphereStir.live && !reduced && params.sphereStir > 0) {
-      res.velMat.uniforms.uSphere.value.set(
+    const uniforms = res.velMat.uniforms;
+    const settings = sphereStir.settings || waterDefaults;
+    if (box?.width && box.height && sphereStir.live && !reduced && params.sphereStir > 0 && settings.strength > 0) {
+      const flow = orbitWater(orbit.current, sphereStir, delta, settings);
+      uniforms.uSphere.value.set(
         (sphereStir.x - box.left) / box.width,
         1 - (sphereStir.y - box.top) / box.height,
         Math.max(0.02, sphereStir.radius / box.height),
-        0,
+        Math.tan(sphereStir.lean || 0),
       );
-      const k = params.sphereStir * 0.35 * (STEP / Math.max(delta, 1 / 240));
-      sv.set(
-        THREE.MathUtils.clamp((sphereStir.dx / box.width) * k, -0.02, 0.02),
-        THREE.MathUtils.clamp((-sphereStir.dy / box.height) * k, -0.02, 0.02),
+      uniforms.uThreads.value.set(flow.wisp, flow.travel, settings.wisps > 0 ? 1 : 0);
+      const k = params.sphereStir * 0.35 * STEP;
+      uniforms.uSphereVel.value.set(
+        THREE.MathUtils.clamp((flow.vx / box.width) * k, -0.02, 0.02),
+        THREE.MathUtils.clamp((-flow.vy / box.height) * k, -0.02, 0.02),
       );
     } else {
-      sv.set(0, 0);
+      orbit.current = {};
+      uniforms.uThreads.value.set(0, 0, 0);
+      uniforms.uSphereVel.value.set(0, 0);
     }
 
     // 2. Move the water in fixed steps: none on some frames of a fast screen, two at most on a
     // slow one (anything further behind is dropped rather than piling up).
-    if (first.current) owed.current = Math.max(owed.current, STEP);
-    owed.current += Math.min(delta, 0.25);
+    if (reduced) {
+      owed.current = redraw ? STEP : 0;
+    } else {
+      if (first.current) owed.current = Math.max(owed.current, STEP);
+      owed.current += Math.min(delta, 0.25);
+    }
     let steps = 0;
     while (owed.current >= STEP && steps < 2) {
-      step(state.clock.elapsedTime);
+      step(waterTime.current);
       owed.current -= STEP;
       steps += 1;
     }
@@ -463,7 +548,7 @@ function WaterPass({ reduced, pointer, wrap }) {
     // 3. Paint it on screen.
     res.compMat.uniforms.uDye.value = res.dye[0].texture;
     res.compMat.uniforms.uVel.value = res.vel[0].texture;
-    res.compMat.uniforms.uTime.value = state.clock.elapsedTime;
+    res.compMat.uniforms.uTime.value = waterTime.current;
     gl.setRenderTarget(null);
     gl.render(res.compScene, res.cam);
   }, 1);
@@ -478,22 +563,31 @@ function Pause({ running }) {
   return null;
 }
 
-export default function WaterBackground({ reduced }) {
+export default function WaterBackground({ reduced, orbMotion }) {
   const wrap = useRef(null);
-  const pointer = useRef({ x: 0.3, y: 0.5, active: false, last: 0 });
+  const pointer = useRef({ x: 0.3, y: 0.5, active: false, last: 0, reset: false });
   const inView = useInView(wrap, '0px');
 
   // Track the cursor over the hero, in 0..1 coordinates with y pointing up.
   useEffect(() => {
     const onMove = (e) => {
+      if (!e.isPrimary) return;
+      const p = pointer.current;
       const el = wrap.current;
       if (!el) return;
       const r = el.getBoundingClientRect();
-      if (e.clientY < r.top || e.clientY > r.bottom) return;
-      pointer.current.x = (e.clientX - r.left) / r.width;
-      pointer.current.y = 1 - (e.clientY - r.top) / r.height;
-      pointer.current.active = true;
-      pointer.current.last = performance.now();
+      if (!r.width || !r.height || e.clientY < r.top || e.clientY > r.bottom ||
+          e.target.closest?.('.play,.case-sheet')) {
+        p.active = false;
+        return;
+      }
+      // The browser can deliver pointermove and pointerup between water steps.
+      // Remember the grab until the brush has silently caught up.
+      if (orbMotion.press || !p.active) p.reset = true;
+      p.x = (e.clientX - r.left) / r.width;
+      p.y = 1 - (e.clientY - r.top) / r.height;
+      p.active = true;
+      p.last = performance.now();
     };
     const idle = setInterval(() => {
       if (performance.now() - pointer.current.last > 3000) pointer.current.active = false;
@@ -503,7 +597,7 @@ export default function WaterBackground({ reduced }) {
       window.removeEventListener('pointermove', onMove);
       clearInterval(idle);
     };
-  }, []);
+  }, [orbMotion]);
 
   // Rendered once. Its props never change, so ShaderGradient never rebuilds its material.
   // The pure red/green/blue colours are slot markers, not the colours you see.
@@ -549,7 +643,7 @@ export default function WaterBackground({ reduced }) {
       <ShaderGradientCanvas pointerEvents="none" pixelDensity={1} fov={45} lazyLoad={false}>
         {gradient}
         <Pause running={inView} />
-        <WaterPass reduced={reduced} pointer={pointer} wrap={wrap} />
+        <WaterPass reduced={reduced} pointer={pointer} wrap={wrap} orbMotion={orbMotion} />
       </ShaderGradientCanvas>
     </div>
   );

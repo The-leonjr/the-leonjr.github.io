@@ -8,6 +8,7 @@ function ProjectCard({ p }) {
     <Link
       className={`btn case-link${p.primary ? ' ghost' : ''}`}
       to={`/work/${p.id}`}
+      state={{ orbit: true, from: 'list', entry: p.id }}
       aria-label={`${p.name} case study`}
     >
       Case study

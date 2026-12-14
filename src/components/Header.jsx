@@ -13,11 +13,11 @@ const Wave = () => (
   </svg>
 );
 
-export default function Header() {
+export default function Header({ onHome }) {
   const { pathname } = useLocation();
   return (
     <header className={`site-header${pathname === '/' ? ' on-hero' : ''}`}>
-      <Link className="wordmark" to="/" aria-label="Leon Jr, home">
+      <Link className="wordmark" to="/" onClick={onHome} aria-label="Leon Jr, home">
         Leon Jr<span>.</span>
       </Link>
       <nav aria-label="Main">

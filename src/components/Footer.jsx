@@ -43,12 +43,13 @@ function FeltFilter() {
   );
 }
 
-export default function Footer() {
+export default function Footer({ reading }) {
   const footer = useRef();
   const layer = useRef();
   const { pathname } = useLocation();
-  // Set the stickers up again on every page, because the homepage has an About section to spread over.
-  useEffect(() => setUpStickerBoard(footer.current, layer.current), [pathname]);
+  // Opening a case study leaves the homepage and its sticker positions in place.
+  const page = reading ? '/' : pathname;
+  useEffect(() => setUpStickerBoard(footer.current, layer.current), [page]);
 
   const [copyStatus, setCopyStatus] = useState('');
   const resetCopy = useRef();
@@ -65,7 +66,7 @@ export default function Footer() {
   };
 
   return (
-    <footer id="contact" className="finale" ref={footer} aria-labelledby="finale-title">
+    <footer inert={reading ? '' : undefined} id="contact" className="finale" ref={footer} aria-labelledby="finale-title">
       <FeltFilter />
       <div className="finale-inner">
         <h2 id="finale-title">
