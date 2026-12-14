@@ -342,6 +342,7 @@ export function animateDeck(stage, host, sheet, m, gl) {
     sphereStir.dx = tracking ? ((travel * PI) / 3) * sphereStir.radius : 0;
     sphereStir.dy = 0;
     sphereStir.turning = tracking && (fanning || abs(motion - drifting) > 0.00001);
+    sphereStir.locked = open && !free && !fanning;
     sphereStir.lean = lean;
     sphereStir.live = wasLive = live;
     place(grab, x, y);

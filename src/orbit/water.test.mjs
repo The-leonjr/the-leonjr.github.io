@@ -19,6 +19,23 @@ test('the default turn applies the live current with decorative wisps and no ext
   assert.ok(start.wisp > 0);
 });
 
+test('only locked turns push 50% harder, with the same wisps and travel', () => {
+  for (const hz of [30, 60, 120]) {
+    for (const direction of [-1, 1]) {
+      for (const strength of [0, 0.5, 1, 2]) {
+        const step = { ...turn, dx: (direction * 600) / hz, dy: 0 };
+        const settings = { ...motion.waterDefaults, strength };
+        const free = sample({}, step, settings, 1 / hz);
+        const locked = sample({}, { ...step, locked: true }, settings, 1 / hz);
+        assert.equal(free.vx, strength ? direction * 600 * strength : 0);
+        assert.deepEqual(locked, { ...free, vx: free.vx * 1.5 });
+      }
+    }
+  }
+  const idle = { ...still, dx: 0.5 };
+  assert.deepEqual(sample({}, { ...idle, locked: true }), sample({}, idle));
+});
+
 test('the strength control can still double the local push', () => {
   const flow = sample({}, turn, { ...motion.waterDefaults, strength: 2 });
   assert.equal(flow.vx, 1200);
@@ -160,7 +177,7 @@ test('a long drag beyond a locked orb pushes exactly as much water as one projec
       const start = m.spot;
       motion.moveLocked(m, Math.min(dx / 200, 1), frame, true);
       const angle = (m.spot - start) * slot;
-      return sample(state, { ...turn, dx: angle * turn.radius, turning: !!angle }).vx;
+      return sample(state, { ...turn, locked: true, dx: angle * turn.radius, turning: !!angle }).vx;
     });
   };
   const normal = run(200),

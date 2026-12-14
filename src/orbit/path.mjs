@@ -152,6 +152,7 @@ export function advanceSpin(spin, dt, idle, held = false) {
 }
 
 export const waterDefaults = Object.freeze({ strength: 1, wisps: 0.45, momentum: 0 });
+const lockedWaterBoost = 1.5;
 
 // The brush only affects the small area around the cursor. Follow the pointer
 // silently during a grab so the brush doesn't race to catch up on release.
@@ -198,7 +199,9 @@ export function orbitWater(state, orb, dt, settings = waterDefaults) {
   // Add only the part of the fading impulse that the ring no longer supplies.
   // Small idle sways still stir the original wash, without new pigment.
   const coast = (drift - speed) * 0.48;
-  const gain = orb.turning ? strength : Math.min(strength, 1);
+  // Boost the direct push only. Wisps and momentum follow the actual rotation.
+  const turnStrength = orb.locked ? strength * lockedWaterBoost : strength;
+  const gain = orb.turning ? turnStrength : Math.min(strength, 1);
   const flow = speed + coast;
   state.travel = (state.travel || 0) + Math.abs(flow) * seconds;
   const wisp = wisps * Math.sign(flow) * (1 - Math.exp(-Math.abs(flow) * strength * 0.24));
